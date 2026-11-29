@@ -7,6 +7,10 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pull-requests: write
+
 jobs:
   offline-tests:
     runs-on: ubuntu-latest
@@ -26,6 +30,7 @@ jobs:
     needs: offline-tests
     runs-on: ubuntu-latest
     env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       HF_API_TOKEN: ${{ secrets.HF_API_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -39,9 +44,17 @@ jobs:
       - name: Live test (real Hugging Face calls)
         run: |
           if [ -z "$HF_API_TOKEN" ]; then
-            echo "⏭️  Секрет HF_API_TOKEN не задан — пропускаем живой прогон."
-            echo "    Добавьте его в Settings -> Secrets and variables -> Actions,"
-            echo "    затем нажмите 'Run workflow' (или пушите — job запустится сам)."
+            echo "⏭️ Секрет HF_API_TOKEN не задан — пропускаем живой прогон." > live_result.md
+            gh pr comment 9 --repo PandaGarry/Gastronomy --body-file live_result.md || true
             exit 0
           fi
-          python live_test.py
+          {
+            echo "### 🧪 Live test — run $GITHUB_RUN_ID"
+            echo
+          } > live_result.md
+          set +e
+          python live_test.py >> live_result.md 2>&1
+          rc=${PIPESTATUS[0]}
+          set -e
+          gh pr comment 9 --repo PandaGarry/Gastronomy --body-file live_result.md || true
+          exit $rc
