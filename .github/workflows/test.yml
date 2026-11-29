@@ -1,0 +1,60 @@
+name: Test FoodTechAI
+
+on:
+  push:
+    branches: ["arena/e1fbbcfc-gastronomy"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run offline test suite
+        run: python -m unittest test_food_ai -v
+
+  live-tests:
+    needs: offline-tests
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Live test (real OpenRouter calls)
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "⏭️ Секрет OPENROUTER_API_KEY не задан — пропускаем живой прогон." > live_result.md
+            gh pr comment 9 --repo PandaGarry/Gastronomy --body-file live_result.md || true
+            exit 0
+          fi
+          {
+            echo "### 🧪 Live test — run $GITHUB_RUN_ID"
+            echo
+          } > live_result.md
+          set +e
+          python live_test.py >> live_result.md 2>&1
+          rc=${PIPESTATUS[0]}
+          set -e
+          gh pr comment 9 --repo PandaGarry/Gastronomy --body-file live_result.md || true
+          exit $rc
