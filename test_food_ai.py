@@ -78,7 +78,7 @@ class TestCleanAndParseJson(unittest.TestCase):
         self.assertIn("raw_response", result)
 
     def test_model_name_is_set(self):
-        self.assertEqual(self.ai.model_name, "Qwen/Qwen2.5-72B-Instruct")
+        self.assertEqual(self.ai.model_name, "Qwen/Qwen2.5-7B-Instruct")
 
 
 # --- 2. Три задачи (InferenceClient подменён моком) ---
@@ -171,7 +171,7 @@ class TestRetryLogic(unittest.TestCase):
         instance.chat_completion.side_effect = make_503_error()
         with self.assertRaises(HfHubHTTPError):
             self.ai.parse_recipe_post("тест")
-        self.assertEqual(instance.chat_completion.call_count, 3)
+        self.assertEqual(instance.chat_completion.call_count, 4)  # max_retries=4
 
     def test_no_retry_on_other_error(self):
         instance = self.mock_ic.return_value
@@ -180,12 +180,11 @@ class TestRetryLogic(unittest.TestCase):
             self.ai.parse_recipe_post("тест")
         self.assertEqual(instance.chat_completion.call_count, 1)
 
-    def test_none_content_escapes_unhandled(self):
-        # БАГ: если модель вернула content=None, .strip() бросит AttributeError,
-        # который НЕ ловится как HfHubHTTPError и НЕ конвертируется в {"error": ...}.
+    def test_none_content_raises_clear_error(self):
+        # Теперь пустой ответ (content=None) даёт понятную ошибку, а не AttributeError.
         instance = self.mock_ic.return_value
         instance.chat_completion.return_value = make_response(None)
-        with self.assertRaises(AttributeError):
+        with self.assertRaises(RuntimeError):
             self.ai.parse_recipe_post("тест")
 
 

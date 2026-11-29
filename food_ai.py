@@ -7,33 +7,49 @@ from huggingface_hub.errors import HfHubHTTPError
 
 
 class FoodTechAI:
-    def __init__(self, api_token: str):
-        # Используем одну из лучших открытых моделей с идеальным знанием русского языка
-        self.model_name = "Qwen/Qwen2.5-72B-Instruct"
-        self.client = InferenceClient(model=self.model_name, token=api_token)
+    # Рабочая модель на БЕСПЛАТНОМ serverless HF (native HF inference, 131K context).
+    # 72B-вариант в免费-листе НЕТ — он требует PRO/Enterprise или платный endpoint.
+    DEFAULT_MODEL = "Qwen/Qwen2.5-7B-Instruct"
+    DEFAULT_PROVIDER = "hf-inference"
+
+    def __init__(
+        self,
+        api_token: str | None = None,
+        model_name: str | None = None,
+        provider: str | None = None,
+    ):
+        self.api_token = api_token or os.getenv("HF_API_TOKEN")
+        if not self.api_token:
+            raise ValueError(
+                "HF_API_TOKEN не задан: передайте api_token явно или задайте "
+                "переменную окружения HF_API_TOKEN (см. .env.example)."
+            )
+        self.model_name = model_name or os.getenv("HF_MODEL") or self.DEFAULT_MODEL
+        self.provider = provider or os.getenv("HF_PROVIDER") or self.DEFAULT_PROVIDER
+        self.client = InferenceClient(
+            model=self.model_name, provider=self.provider, token=self.api_token
+        )
 
     def _clean_and_parse_json(self, raw_text: str) -> dict:
-        """Вспомогательная функция для безопасного извлечения чистого JSON из ответа"""
+        """Безопасное извлечение чистого JSON из ответа (модели оборачивают в ```json)."""
         try:
-            # Убираем обертки вида ```json ... ```
             cleaned = re.sub(r"```json\s*", "", raw_text)
             cleaned = re.sub(r"```\s*", "", cleaned).strip()
 
-            # Находим границы JSON объекта { ... }
             start = cleaned.find("{")
             end = cleaned.rfind("}") + 1
             if start != -1 and end != 0:
                 cleaned = cleaned[start:end]
 
             return json.loads(cleaned)
-        except Exception as e:
+        except Exception:
             return {"error": "Не удалось распарсить JSON", "raw_response": raw_text}
 
-    def _send_request(self, system_prompt: str, user_prompt: str, max_retries=3):
-        """Отправка запроса с автоповтором при 'холодном старте' (ошибка 503)"""
+    def _send_request(self, system_prompt: str, user_prompt: str, max_retries: int = 4):
+        """Запрос с автоповтором при 'холодном старте' (HTTP 503)."""
         messages = [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt}
+            {"role": "user", "content": user_prompt},
         ]
 
         for attempt in range(max_retries):
@@ -41,16 +57,23 @@ class FoodTechAI:
                 response = self.client.chat_completion(
                     messages=messages,
                     max_tokens=2048,
-                    temperature=0.3
+                    temperature=0.3,
                 )
-                return response.choices[0].message.content.strip()
+                content = response.choices[0].message.content
+                if content is None:
+                    raise RuntimeError("Модель вернула пустой ответ (content=None)")
+                return content.strip()
             except HfHubHTTPError as e:
-                # Ошибка 503 означает, что модель загружается на серверах Hugging Face
-                if "503" in str(e) and attempt < max_retries - 1:
-                    print(f"Модель просыпается... Ждем 10 секунд (попытка {attempt+1}/{max_retries})")
-                    time.sleep(10)
-                else:
-                    raise e
+                status = getattr(getattr(e, "response", None), "status_code", None)
+                if status == 503 and attempt < max_retries - 1:
+                    wait = 10 * (attempt + 1)  # простой backoff: 10, 20, 30...
+                    print(
+                        f"Модель просыпается... ждём {wait}с "
+                        f"(попытка {attempt + 1}/{max_retries})"
+                    )
+                    time.sleep(wait)
+                    continue
+                raise
 
     # --- ЗАДАЧА 1: Разбор рецепта от пользователя в красивый пост ---
     def parse_recipe_post(self, raw_user_text: str) -> dict:
@@ -80,14 +103,19 @@ class FoodTechAI:
         return self._clean_and_parse_json(raw_res)
 
     # --- ЗАДАЧА 2: Шеф из холодильника (рецепт из остатков) ---
-    def fridge_chef(self, available_ingredients: list, basic_pantry=True) -> dict:
-        system_prompt = """
+    def fridge_chef(self, available_ingredients: list, basic_pantry: bool = True) -> dict:
+        pantry_note = (
+            "Базовые вещи (соль, перец, вода, растительное масло) считаются имеющимися по умолчанию."
+            if basic_pantry
+            else "НЕ считай соль, перец, воду и масло имеющимися — используй ТОЛЬКО перечисленные продукты."
+        )
+        system_prompt = f"""
         Ты шеф-повар. Пользователь указывает продукты, которые есть у него в холодильнике.
         Предложи ОДНО отличное блюдо, которое можно из них приготовить.
-        Базовые вещи (соль, перец, вода, растительное масло) считаются имеющимися по умолчанию.
+        {pantry_note}
 
         Верни ответ ИСКЛЮЧИТЕЛЬНО в формате JSON:
-        {
+        {{
           "dish_name": "Название блюда",
           "why_it_fits": "Почему это блюдо идеально подходит под указанные продукты",
           "used_ingredients": ["ингредиент из списка пользователя"],
@@ -96,7 +124,7 @@ class FoodTechAI:
             "Шаг 1...",
             "Шаг 2..."
           ]
-        }
+        }}
         """
         user_prompt = f"У меня есть только следующие продукты: {', '.join(available_ingredients)}"
         raw_res = self._send_request(system_prompt, user_prompt)
