@@ -5,10 +5,9 @@ on:
     branches: ["arena/e1fbbcfc-gastronomy"]
   pull_request:
     branches: ["main"]
-  workflow_dispatch:   # можно нажать "Run workflow" прямо с телефона
+  workflow_dispatch:
 
 jobs:
-  # Офлайн-тесты: мокаем InferenceClient, сети не нужны. Всегда зелёные, если код ок.
   offline-tests:
     runs-on: ubuntu-latest
     steps:
@@ -23,14 +22,11 @@ jobs:
       - name: Run offline test suite
         run: python -m unittest test_food_ai -v
 
-  # ЖИВОЙ прогон против реальной модели HF. Запускается только если добавлен
-  # секрет HF_API_TOKEN (Settings -> Secrets and variables -> Actions).
   live-tests:
     needs: offline-tests
-    if: ${{ secrets.HF_API_TOKEN != '' }}
     runs-on: ubuntu-latest
     env:
-      HF_API_TOKEN: ${{ secrets.HF_API_TOKEN }}   # <- берётся из секрета репозитория
+      HF_API_TOKEN: ${{ secrets.HF_API_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,4 +37,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Live test (real Hugging Face calls)
-        run: python live_test.py
+        run: |
+          if [ -z "$HF_API_TOKEN" ]; then
+            echo "⏭️  Секрет HF_API_TOKEN не задан — пропускаем живой прогон."
+            echo "    Добавьте его в Settings -> Secrets and variables -> Actions,"
+            echo "    затем нажмите 'Run workflow' (или пушите — job запустится сам)."
+            exit 0
+          fi
+          python live_test.py
