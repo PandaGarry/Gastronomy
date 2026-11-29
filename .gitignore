@@ -1,0 +1,10 @@
+# Secrets — никогда не коммитим токены
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
