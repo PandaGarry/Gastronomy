@@ -1,8 +1,8 @@
 """
-ЖИВОЙ прогон всех 3 задач FoodTechAI против реальной модели Hugging Face.
+ЖИВОЙ прогон всех 3 задач FoodTechAI против реальной модели через OpenRouter.
 
-Запускается в GitHub Actions (job `live-tests`) с токеном из secrets.HF_API_TOKEN,
-а локально — при наличии переменной окружения HF_API_TOKEN.
+Запускается в GitHub Actions (job `live-tests`) с ключом из secrets.OPENROUTER_API_KEY,
+а локально — при наличии переменной окружения OPENROUTER_API_KEY.
 
 Проверяет не только что код не падает, но и что модель вернула
 корректную структуру (title/ingredients/steps, dish_name/recipe_steps, plan/grocery_list).
@@ -19,13 +19,13 @@ def expect(condition, message):
 
 
 def main():
-    if not os.getenv("HF_API_TOKEN"):
-        print("❌ HF_API_TOKEN не задан. Добавьте секрет в GitHub Actions "
+    if not os.getenv("OPENROUTER_API_KEY"):
+        print("❌ OPENROUTER_API_KEY не задан. Добавьте секрет в GitHub Actions "
               "или переменную окружения и повторите.")
         sys.exit(1)
 
-    ai = FoodTechAI()  # токен/модель/провайдер берутся из окружения
-    print(f"Модель: {ai.model_name} (provider={ai.provider})\n")
+    ai = FoodTechAI()  # ключ/модель/endpoint берутся из окружения
+    print(f"Модель: {ai.model_name} (endpoint={ai.base_url})\n")
 
     print("--- 1. parse_recipe_post (черновик -> пост) ---")
     post = ai.parse_recipe_post(

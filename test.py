@@ -1,12 +1,12 @@
 """
-Демо-прогон трёх задач FoodTechAI.
+Демо-прогон трёх задач FoodTechAI через OpenRouter (бесплатная модель :free).
 
-☝️ Токен берётся ИЗ ПЕРЕМЕННОЙ ОКРУЖЕНИЯ, а не хардкодится в коде.
-Создайте файл .env (см. .env.example) или задайте переменную:
-    export HF_API_TOKEN=hf_...
+☝️ Ключ берётся ИЗ ПЕРЕМЕННОЙ ОКРУЖЕНИЯ, а не хардкодится в коде.
+Создайте файл .env (см. .env.example) или задайте переменную окружения:
+    export OPENROUTER_API_KEY=sk-or-v1-...
     python3 test.py
 
-Живые вызовы требуют доступа к huggingface.co и валидного токена.
+Бесплатный ключ без карты: https://openrouter.ai/keys
 """
 import os
 
@@ -15,14 +15,14 @@ from dotenv import load_dotenv
 from food_ai import FoodTechAI
 
 load_dotenv()
-TOKEN = os.getenv("HF_API_TOKEN")
+TOKEN = os.getenv("OPENROUTER_API_KEY")
 if not TOKEN:
     raise SystemExit(
-        "❌ Не найден HF_API_TOKEN. Создайте .env (см. .env.example) "
-        "или задайте переменную окружения HF_API_TOKEN."
+        "❌ Не найден OPENROUTER_API_KEY. Создайте .env (см. .env.example) "
+        "или задайте переменную окружения OPENROUTER_API_KEY."
     )
 
-ai = FoodTechAI(api_token=TOKEN)
+ai = FoodTechAI(api_key=TOKEN)
 
 print("--- 1. Тест: Красивый пост из черновика ---")
 draft = (

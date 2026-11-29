@@ -2,35 +2,30 @@ import os
 import json
 import re
 import time
-from huggingface_hub import InferenceClient
-from huggingface_hub.errors import HfHubHTTPError
+import requests
 
 
 class FoodTechAI:
-    # Рабочая модель на БЕСПЛАТНОМ serverless HF (131K context, понимает русский).
-    # 72B-вариант в免费-листе НЕТ — он требует PRO/Enterprise или платный endpoint.
-    DEFAULT_MODEL = "Qwen/Qwen2.5-7B-Instruct"
-    # "auto" — авто-роутинг HF: сам выбирает провайдера, который хостит модель
-    # (жёсткое "hf-inference" ломается, т.к. не все модели там размещены).
-    DEFAULT_PROVIDER = "auto"
+    # Бесплатная модель на OpenRouter (суффикс :free => $0/токен, без карты).
+    # 7B — быстрая и стабильная для демо; при желании смени на
+    # "qwen/qwen-2.5-72b-instruct:free" через переменную OPENROUTER_MODEL.
+    DEFAULT_MODEL = "qwen/qwen-2.5-7b-instruct:free"
+    DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
     def __init__(
         self,
-        api_token: str | None = None,
+        api_key: str | None = None,
         model_name: str | None = None,
-        provider: str | None = None,
+        base_url: str | None = None,
     ):
-        self.api_token = api_token or os.getenv("HF_API_TOKEN")
-        if not self.api_token:
+        self.api_key = api_key or os.getenv("OPENROUTER_API_KEY")
+        if not self.api_key:
             raise ValueError(
-                "HF_API_TOKEN не задан: передайте api_token явно или задайте "
-                "переменную окружения HF_API_TOKEN (см. .env.example)."
+                "OPENROUTER_API_KEY не задан: передайте api_key явно или задайте "
+                "переменную окружения OPENROUTER_API_KEY (см. .env.example)."
             )
-        self.model_name = model_name or os.getenv("HF_MODEL") or self.DEFAULT_MODEL
-        self.provider = provider or os.getenv("HF_PROVIDER") or self.DEFAULT_PROVIDER
-        self.client = InferenceClient(
-            model=self.model_name, provider=self.provider, token=self.api_token
-        )
+        self.model_name = model_name or os.getenv("OPENROUTER_MODEL") or self.DEFAULT_MODEL
+        self.base_url = (base_url or os.getenv("OPENROUTER_BASE_URL") or self.DEFAULT_BASE_URL).rstrip("/")
 
     def _clean_and_parse_json(self, raw_text: str) -> dict:
         """Безопасное извлечение чистого JSON из ответа (модели оборачивают в ```json)."""
@@ -48,34 +43,62 @@ class FoodTechAI:
             return {"error": "Не удалось распарсить JSON", "raw_response": raw_text}
 
     def _send_request(self, system_prompt: str, user_prompt: str, max_retries: int = 4):
-        """Запрос с автоповтором при 'холодном старте' (HTTP 503)."""
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ]
+        """Запрос к OpenRouter (OpenAI-совместимый API) с повтором при 429/5xx/сетевых сбоях."""
+        url = f"{self.base_url}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://github.com/PandaGarry/Gastronomy",
+            "X-Title": "Gastronomy FoodTechAI",
+        }
+        payload = {
+            "model": self.model_name,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "max_tokens": 2048,
+            "temperature": 0.3,
+        }
 
+        last_exc = None
         for attempt in range(max_retries):
             try:
-                response = self.client.chat_completion(
-                    messages=messages,
-                    max_tokens=2048,
-                    temperature=0.3,
-                )
-                content = response.choices[0].message.content
-                if content is None:
-                    raise RuntimeError("Модель вернула пустой ответ (content=None)")
-                return content.strip()
-            except HfHubHTTPError as e:
-                status = getattr(getattr(e, "response", None), "status_code", None)
-                if status == 503 and attempt < max_retries - 1:
-                    wait = 10 * (attempt + 1)  # простой backoff: 10, 20, 30...
+                resp = requests.post(url, headers=headers, json=payload, timeout=60)
+            except requests.RequestException as e:
+                # Сетевой сбой (таймаут, DNS, обрыв) — повторяем.
+                if attempt < max_retries - 1:
+                    wait = 10 * (attempt + 1)
+                    print(f"Сетевая ошибка, повтор {attempt + 1}/{max_retries} через {wait}с")
+                    time.sleep(wait)
+                    last_exc = e
+                    continue
+                raise
+
+            # 429 (rate limit) и 5xx (холодный старт/перегрузка) — повторяем.
+            if resp.status_code in (429, 503) or 500 <= resp.status_code < 600:
+                if attempt < max_retries - 1:
+                    wait = 10 * (attempt + 1)
                     print(
-                        f"Модель просыпается... ждём {wait}с "
+                        f"Модель занята ({resp.status_code})... ждём {wait}с "
                         f"(попытка {attempt + 1}/{max_retries})"
                     )
                     time.sleep(wait)
+                    last_exc = RuntimeError(f"HTTP {resp.status_code}")
                     continue
-                raise
+                resp.raise_for_status()  # поднимет HTTPError на последней попытке
+
+            # Прочие 4xx (400/401/403/404) — не повторяем, сразу ошибка.
+            resp.raise_for_status()
+
+            data = resp.json()
+            content = data["choices"][0]["message"]["content"]
+            if content is None:
+                raise RuntimeError("Модель вернула пустой ответ (content=None)")
+            return content.strip()
+
+        if last_exc:
+            raise last_exc
 
     # --- ЗАДАЧА 1: Разбор рецепта от пользователя в красивый пост ---
     def parse_recipe_post(self, raw_user_text: str) -> dict:

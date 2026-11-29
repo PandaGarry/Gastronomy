@@ -1,10 +1,9 @@
 """
-Офлайн-тесты для food_ai.py.
+Офлайн-тесты для food_ai.py (теперь поверх OpenRouter OpenAI-совместимого API).
 
-Живые вызовы Hugging Face здесь НЕ делаются (нужен токен + доступ к huggingface.co).
-Вместо этого InferenceClient подменяется моком (unittest.mock), а поведение API
-имитируется фейковыми ответами. Реально проверяется вся логика парсинга JSON,
-все 3 задачи и механизм повтора при ошибке 503.
+Живые вызовы OpenRouter здесь НЕ делаются (нужен ключ + сеть). Вместо этого
+requests.post подменяется моком, а ответы API имитируются. Реально проверяется
+вся логика парсинга JSON, все 3 задачи и механизм повтора при 429/5xx/сетевых сбоях.
 
 Запуск:  python3 -m unittest test_food_ai -v
         или  python3 test_food_ai.py
@@ -14,35 +13,28 @@ import time
 import unittest
 from unittest import mock
 
-from huggingface_hub.errors import HfHubHTTPError
+import requests
 
 import food_ai
 
 
-# --- Хелперы для имитации ответов Hugging Face ---
+# --- Хелперы для имитации ответов OpenRouter ---
 
-def make_response(content):
-    """Имитирует ChatCompletionOutput: response.choices[0].message.content."""
-    msg = type("Msg", (), {"content": content})()
-    choice = type("Choice", (), {"message": msg})()
-    return type("Resp", (), {"choices": [choice]})()
-
-
-def make_503_error():
-    """Имитирует HfHubHTTPError со статусом 503 (модель «просыпается»)."""
-    fake_resp = type(
-        "RawResp",
-        (),
-        {"headers": {}, "request": None, "status_code": 503, "text": "Service Unavailable"},
-    )()
-    return HfHubHTTPError("503 Service Unavailable", response=fake_resp)
+def make_response(content, status: int = 200):
+    """Имитирует ответ requests: .status_code, .json(), .raise_for_status()."""
+    m = mock.MagicMock()
+    m.status_code = status
+    m.json.return_value = {"choices": [{"message": {"content": content}}]}
+    if status >= 400:
+        m.raise_for_status.side_effect = requests.HTTPError(f"HTTP {status}")
+    return m
 
 
 # --- 1. Чистый парсинг JSON (самая багоопасная часть) ---
 
 class TestCleanAndParseJson(unittest.TestCase):
     def setUp(self):
-        self.ai = food_ai.FoodTechAI(api_token="dummy-token")
+        self.ai = food_ai.FoodTechAI(api_key="dummy-key")
 
     def test_clean_json(self):
         raw = '{"title": "Паста", "steps": []}'
@@ -64,7 +56,6 @@ class TestCleanAndParseJson(unittest.TestCase):
         )
 
     def test_unclosed_fence_with_trailing_text(self):
-        # Модель забыла закрывающий ```, но JSON целый и есть текст после
         raw = 'Конечно!\n{"title": "Суп", "calories_per_serving": 250} Спасибо за вопрос!'
         self.assertEqual(
             self.ai._clean_and_parse_json(raw),
@@ -78,10 +69,10 @@ class TestCleanAndParseJson(unittest.TestCase):
         self.assertIn("raw_response", result)
 
     def test_model_name_is_set(self):
-        self.assertEqual(self.ai.model_name, "Qwen/Qwen2.5-7B-Instruct")
+        self.assertEqual(self.ai.model_name, "qwen/qwen-2.5-7b-instruct:free")
 
 
-# --- 2. Три задачи (InferenceClient подменён моком) ---
+# --- 2. Три задачи (requests.post подменён моком) ---
 
 class TestTaskMethods(unittest.TestCase):
     RECIPE_JSON = json.dumps({
@@ -97,23 +88,24 @@ class TestTaskMethods(unittest.TestCase):
     })
 
     def setUp(self):
-        # Патч активируем ДО создания клиента, иначе FoodTechAI возьмёт реальный класс
-        patcher = mock.patch("food_ai.InferenceClient")
-        self.mock_ic = patcher.start()
+        patcher = mock.patch("food_ai.requests.post")
+        self.mock_post = patcher.start()
         self.addCleanup(patcher.stop)
-        self.ai = food_ai.FoodTechAI(api_token="dummy-token")
+        self.ai = food_ai.FoodTechAI(api_key="dummy-key")
 
     def test_parse_recipe_post(self):
-        instance = self.mock_ic.return_value
-        instance.chat_completion.return_value = make_response("```json\n" + self.RECIPE_JSON + "\n```")
+        self.mock_post.return_value = make_response("```json\n" + self.RECIPE_JSON + "\n```")
         result = self.ai.parse_recipe_post("кароче берем макароны любые грамм 200 варим...")
         self.assertEqual(result["title"], "Паста с тунцом")
         self.assertEqual(len(result["ingredients"]), 1)
         self.assertEqual(result["steps"][0]["step_number"], 1)
-        self.assertTrue(instance.chat_completion.called)
+        self.assertTrue(self.mock_post.called)
+        # убедимся, что ушёл правильный model и url
+        call = self.mock_post.call_args
+        self.assertEqual(call.kwargs["json"]["model"], "qwen/qwen-2.5-7b-instruct:free")
+        self.assertTrue(call.args[0].endswith("/chat/completions"))
 
     def test_fridge_chef(self):
-        instance = self.mock_ic.return_value
         body = json.dumps({
             "dish_name": "Яичница с колбасой и сыром",
             "why_it_fits": "Есть яйца, сыр и колбаса",
@@ -121,7 +113,7 @@ class TestTaskMethods(unittest.TestCase):
             "missing_optional_ingredients": ["лук", "зелень"],
             "recipe_steps": ["Взбить яйца", "Обжарить с колбасой и сыром"],
         })
-        instance.chat_completion.return_value = make_response(body)
+        self.mock_post.return_value = make_response(body)
         result = self.ai.fridge_chef(
             ["яйца (3 шт)", "половина помидора", "старый твердый сыр", "кусочек колбасы"]
         )
@@ -129,7 +121,6 @@ class TestTaskMethods(unittest.TestCase):
         self.assertIn("яйца (3 шт)", result["used_ingredients"])
 
     def test_generate_weekly_plan(self):
-        instance = self.mock_ic.return_value
         body = json.dumps({
             "plan": [{"day": "Понедельник", "breakfast": "Овсянка", "lunch": "Суп", "dinner": "Паста"}],
             "grocery_list": {
@@ -138,13 +129,13 @@ class TestTaskMethods(unittest.TestCase):
                 "Бакалея и молочка": ["молоко"],
             },
         })
-        instance.chat_completion.return_value = make_response(body)
+        self.mock_post.return_value = make_response(body)
         result = self.ai.generate_weekly_plan("бюджетное меню на одного")
         self.assertEqual(len(result["plan"]), 1)
         self.assertIn("Овощи и фрукты", result["grocery_list"])
 
 
-# --- 3. Логика повтора при 503 ---
+# --- 3. Логика повтора при 429/5xx/сетевых сбоях ---
 
 class TestRetryLogic(unittest.TestCase):
     def setUp(self):
@@ -152,40 +143,47 @@ class TestRetryLogic(unittest.TestCase):
         sleep_patcher.start()
         self.addCleanup(sleep_patcher.stop)
 
-        ic_patcher = mock.patch("food_ai.InferenceClient")
-        self.mock_ic = ic_patcher.start()
-        self.addCleanup(ic_patcher.stop)
+        post_patcher = mock.patch("food_ai.requests.post")
+        self.mock_post = post_patcher.start()
+        self.addCleanup(post_patcher.stop)
 
-        self.ai = food_ai.FoodTechAI(api_token="dummy-token")
+        self.ai = food_ai.FoodTechAI(api_key="dummy-key")
 
     def test_retries_on_503_then_succeeds(self):
-        instance = self.mock_ic.return_value
         body = json.dumps({"title": "Ок"})
-        instance.chat_completion.side_effect = [make_503_error(), make_response(body)]
+        self.mock_post.side_effect = [make_response(None, 503), make_response(body)]
         result = self.ai.parse_recipe_post("тест")
         self.assertEqual(result, {"title": "Ок"})
-        self.assertEqual(instance.chat_completion.call_count, 2)
+        self.assertEqual(self.mock_post.call_count, 2)
 
     def test_raises_after_max_retries(self):
-        instance = self.mock_ic.return_value
-        instance.chat_completion.side_effect = make_503_error()
-        with self.assertRaises(HfHubHTTPError):
+        self.mock_post.return_value = make_response(None, 503)  # всегда 503
+        with self.assertRaises(requests.HTTPError):
             self.ai.parse_recipe_post("тест")
-        self.assertEqual(instance.chat_completion.call_count, 4)  # max_retries=4
+        self.assertEqual(self.mock_post.call_count, 4)  # max_retries=4
 
-    def test_no_retry_on_other_error(self):
-        instance = self.mock_ic.return_value
-        instance.chat_completion.side_effect = ValueError("boom")
-        with self.assertRaises(ValueError):
+    def test_no_retry_on_400(self):
+        self.mock_post.return_value = make_response(None, 400)  # не ретраим 4xx
+        with self.assertRaises(requests.HTTPError):
             self.ai.parse_recipe_post("тест")
-        self.assertEqual(instance.chat_completion.call_count, 1)
+        self.assertEqual(self.mock_post.call_count, 1)
+
+    def test_network_error_is_retried(self):
+        body = json.dumps({"title": "Ок"})
+        self.mock_post.side_effect = [
+            requests.ConnectionError("conn reset"),
+            make_response(body),
+        ]
+        result = self.ai.parse_recipe_post("тест")
+        self.assertEqual(result, {"title": "Ок"})
+        self.assertEqual(self.mock_post.call_count, 2)
 
     def test_none_content_raises_clear_error(self):
-        # Теперь пустой ответ (content=None) даёт понятную ошибку, а не AttributeError.
-        instance = self.mock_ic.return_value
-        instance.chat_completion.return_value = make_response(None)
+        # Пустой ответ (content=None) даёт понятную ошибку, без повторов.
+        self.mock_post.return_value = make_response(None, 200)
         with self.assertRaises(RuntimeError):
             self.ai.parse_recipe_post("тест")
+        self.assertEqual(self.mock_post.call_count, 1)
 
 
 if __name__ == "__main__":
