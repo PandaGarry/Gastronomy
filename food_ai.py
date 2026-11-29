@@ -5,11 +5,21 @@ import time
 import requests
 
 
+class _ModelUnavailable(Exception):
+    """Модель недоступна на free-уровне (напр. убрана из каталога) — пробуем следующую."""
+
+
 class FoodTechAI:
-    # Бесплатная модель на OpenRouter (суффикс :free => $0/токен, без карты).
-    # 7B — быстрая и стабильная для демо; при желании смени на
-    # "qwen/qwen-2.5-72b-instruct:free" через переменную OPENROUTER_MODEL.
+    # Бесплатная модель по умолчанию (суффикс :free => $0/токен, без карты).
+    # Каталог free на OpenRouter быстро ротируется, поэтому при 404/ошибке модели
+    # код автоматически перебирает FALLBACK_MODELS.
     DEFAULT_MODEL = "qwen/qwen-2.5-7b-instruct:free"
+    FALLBACK_MODELS = [
+        "google/gemma-4-26b-a4b-it:free",
+        "nvidia/nemotron-3.5-lightning:free",
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "qwen/qwen-2.5-72b-instruct:free",
+    ]
     DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
     def __init__(
@@ -26,6 +36,7 @@ class FoodTechAI:
             )
         self.model_name = model_name or os.getenv("OPENROUTER_MODEL") or self.DEFAULT_MODEL
         self.base_url = (base_url or os.getenv("OPENROUTER_BASE_URL") or self.DEFAULT_BASE_URL).rstrip("/")
+        self.active_model = self.model_name
 
     def _clean_and_parse_json(self, raw_text: str) -> dict:
         """Безопасное извлечение чистого JSON из ответа (модели оборачивают в ```json)."""
@@ -43,7 +54,7 @@ class FoodTechAI:
             return {"error": "Не удалось распарсить JSON", "raw_response": raw_text}
 
     def _send_request(self, system_prompt: str, user_prompt: str, max_retries: int = 4):
-        """Запрос к OpenRouter (OpenAI-совместимый API) с повтором при 429/5xx/сетевых сбоях."""
+        """Запрос к OpenRouter с автоперебором free-моделей и повтором при 429/5xx/сетевых сбоях."""
         url = f"{self.base_url}/chat/completions"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -51,46 +62,73 @@ class FoodTechAI:
             "HTTP-Referer": "https://github.com/PandaGarry/Gastronomy",
             "X-Title": "Gastronomy FoodTechAI",
         }
-        payload = {
-            "model": self.model_name,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            "max_tokens": 2048,
-            "temperature": 0.3,
-        }
+        # Пробуем основную модель, затем запасные.
+        models = [self.model_name] + [m for m in self.FALLBACK_MODELS if m != self.model_name]
 
+        last_error = None
+        for model in models:
+            payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "max_tokens": 2048,
+                "temperature": 0.3,
+            }
+            try:
+                content = self._try_model(url, headers, payload, max_retries)
+                self.active_model = model
+                return content
+            except _ModelUnavailable as e:
+                print(f"⚠️ {model} недоступна на free-уровне ({e}); пробуем следующую")
+                last_error = e
+                continue
+            except Exception as e:
+                # auth/rate/network исчерпали попытки для этой модели — пробуем следующую
+                last_error = e
+                continue
+
+        raise RuntimeError(f"Ни одна модель не ответила. Последняя ошибка: {last_error}")
+
+    def _try_model(self, url, headers, payload, max_retries):
+        model = payload["model"]
         last_exc = None
         for attempt in range(max_retries):
             try:
                 resp = requests.post(url, headers=headers, json=payload, timeout=60)
             except requests.RequestException as e:
-                # Сетевой сбой (таймаут, DNS, обрыв) — повторяем.
                 if attempt < max_retries - 1:
                     wait = 10 * (attempt + 1)
-                    print(f"Сетевая ошибка, повтор {attempt + 1}/{max_retries} через {wait}с")
+                    print(f"Сетевая ошибка ({model}), повтор {attempt + 1}/{max_retries} через {wait}с")
                     time.sleep(wait)
                     last_exc = e
                     continue
-                raise
+                raise _ModelUnavailable(f"сетевая ошибка: {e}")
 
-            # 429 (rate limit) и 5xx (холодный старт/перегрузка) — повторяем.
+            # 429 (rate limit) и 5xx — повторяем.
             if resp.status_code in (429, 503) or 500 <= resp.status_code < 600:
                 if attempt < max_retries - 1:
                     wait = 10 * (attempt + 1)
-                    print(
-                        f"Модель занята ({resp.status_code})... ждём {wait}с "
-                        f"(попытка {attempt + 1}/{max_retries})"
-                    )
+                    print(f"Модель занята ({model}, {resp.status_code})... ждём {wait}с "
+                          f"(попытка {attempt + 1}/{max_retries})")
                     time.sleep(wait)
                     last_exc = RuntimeError(f"HTTP {resp.status_code}")
                     continue
-                resp.raise_for_status()  # поднимет HTTPError на последней попытке
+                raise _ModelUnavailable(f"HTTP {resp.status_code}: {resp.text[:300]}")
 
-            # Прочие 4xx (400/401/403/404) — не повторяем, сразу ошибка.
+            # 404 / 400 про модель — модель убрали из free, пробуем следующую.
+            if resp.status_code in (400, 404):
+                body = ""
+                try:
+                    body = resp.json().get("error", {}).get("message", "")
+                except Exception:
+                    body = resp.text[:200]
+                if "model" in body.lower() or "not found" in body.lower():
+                    raise _ModelUnavailable(body or f"HTTP {resp.status_code}")
+                raise RuntimeError(f"HTTP {resp.status_code}: {body}")
+
             resp.raise_for_status()
-
             data = resp.json()
             content = data["choices"][0]["message"]["content"]
             if content is None:
@@ -98,7 +136,7 @@ class FoodTechAI:
             return content.strip()
 
         if last_exc:
-            raise last_exc
+            raise _ModelUnavailable(str(last_exc))
 
     # --- ЗАДАЧА 1: Разбор рецепта от пользователя в красивый пост ---
     def parse_recipe_post(self, raw_user_text: str) -> dict:

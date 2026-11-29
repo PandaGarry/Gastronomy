@@ -102,7 +102,7 @@ class TestTaskMethods(unittest.TestCase):
         self.assertTrue(self.mock_post.called)
         # убедимся, что ушёл правильный model и url
         call = self.mock_post.call_args
-        self.assertEqual(call.kwargs["json"]["model"], "qwen/qwen-2.5-7b-instruct:free")
+        self.assertEqual(call.kwargs["json"]["model"], self.ai.model_name)
         self.assertTrue(call.args[0].endswith("/chat/completions"))
 
     def test_fridge_chef(self):
@@ -148,6 +148,8 @@ class TestRetryLogic(unittest.TestCase):
         self.addCleanup(post_patcher.stop)
 
         self.ai = food_ai.FoodTechAI(api_key="dummy-key")
+        # изолируем тесты повтора от перебора запасных моделей
+        self.ai.FALLBACK_MODELS = []
 
     def test_retries_on_503_then_succeeds(self):
         body = json.dumps({"title": "Ок"})
@@ -158,13 +160,13 @@ class TestRetryLogic(unittest.TestCase):
 
     def test_raises_after_max_retries(self):
         self.mock_post.return_value = make_response(None, 503)  # всегда 503
-        with self.assertRaises(requests.HTTPError):
+        with self.assertRaises(RuntimeError):
             self.ai.parse_recipe_post("тест")
         self.assertEqual(self.mock_post.call_count, 4)  # max_retries=4
 
     def test_no_retry_on_400(self):
         self.mock_post.return_value = make_response(None, 400)  # не ретраим 4xx
-        with self.assertRaises(requests.HTTPError):
+        with self.assertRaises(RuntimeError):
             self.ai.parse_recipe_post("тест")
         self.assertEqual(self.mock_post.call_count, 1)
 
