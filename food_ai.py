@@ -7,10 +7,12 @@ from huggingface_hub.errors import HfHubHTTPError
 
 
 class FoodTechAI:
-    # Рабочая модель на БЕСПЛАТНОМ serverless HF (native HF inference, 131K context).
+    # Рабочая модель на БЕСПЛАТНОМ serverless HF (131K context, понимает русский).
     # 72B-вариант в免费-листе НЕТ — он требует PRO/Enterprise или платный endpoint.
     DEFAULT_MODEL = "Qwen/Qwen2.5-7B-Instruct"
-    DEFAULT_PROVIDER = "hf-inference"
+    # "auto" — авто-роутинг HF: сам выбирает провайдера, который хостит модель
+    # (жёсткое "hf-inference" ломается, т.к. не все модели там размещены).
+    DEFAULT_PROVIDER = "auto"
 
     def __init__(
         self,
