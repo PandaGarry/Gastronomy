@@ -13,12 +13,12 @@ class FoodTechAI:
     # Бесплатная модель по умолчанию (суффикс :free => $0/токен, без карты).
     # Каталог free на OpenRouter быстро ротируется, поэтому при 404/ошибке модели
     # код автоматически перебирает FALLBACK_MODELS.
-    DEFAULT_MODEL = "qwen/qwen-2.5-7b-instruct:free"
+    # Актуально на 2026-11-29: qwen/qwen-2.5-7b-instruct:free и meta-llama/llama-3.3-70b-instruct:free
+    # и qwen-2.5-72b:free уже стали платными; рабочая бесплатная — nvidia/nemotron-3.5-lightning:free.
+    DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning:free"
     FALLBACK_MODELS = [
         "google/gemma-4-26b-a4b-it:free",
-        "nvidia/nemotron-3.5-lightning:free",
-        "meta-llama/llama-3.3-70b-instruct:free",
-        "qwen/qwen-2.5-72b-instruct:free",
+        "qwen/qwen-2.5-7b-instruct:free",
     ]
     DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 

@@ -66,7 +66,7 @@ def main():
     print("  days:", [p.get("day") for p in menu["plan"]])
     print("  grocery sections:", list(menu["grocery_list"].keys()))
 
-    print(f"\n✅ ВСЕ 3 ЗАДАЧИ ОТРАБОТАЛИ НА РЕАЛЬНОЙ МОДЕЛИ {ai.model_name}")
+    print(f"\n✅ ВСЕ 3 ЗАДАЧИ ОТРАБОТАЛИ НА РЕАЛЬНОЙ МОДЕЛИ {ai.active_model}")
 
 
 if __name__ == "__main__":
