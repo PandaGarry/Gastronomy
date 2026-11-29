@@ -69,7 +69,7 @@ class TestCleanAndParseJson(unittest.TestCase):
         self.assertIn("raw_response", result)
 
     def test_model_name_is_set(self):
-        self.assertEqual(self.ai.model_name, "qwen/qwen-2.5-7b-instruct:free")
+        self.assertEqual(self.ai.model_name, "nvidia/nemotron-3.5-lightning:free")
 
 
 # --- 2. Три задачи (requests.post подменён моком) ---
